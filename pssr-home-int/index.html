@@ -6179,16 +6179,18 @@ const cutRects=spec.walls.flatMap(w=>wallSections(w,atHeight(SECTION*1000)));
 const footprint=spec.walls.flatMap(w=>wallSections(w,atHeight(120)));
 const inside=([a,b,c,d],x,y,p=0)=>x>=a-p&&y>=b-p&&x<=c+p&&y<=d+p;
 const fittingRects=spec.fitting_bounds_mm??[];
-function nearSecondStorage(x,y){
-  if(y>3100||x>4100||y<1704||x<0)return false;
-  const second=layoutCache.get('Second');
-  if(!second)return false;
-  for(const c of second.cabinetry.values()){
+function nearBedroomStorage(x,y){
+  const second=y>=1549&&y<=3100&&x>=0&&x<=4100;
+  if(!second&&(x<2200||x>3650||y<8050||y>12325))return false;
+  const wall=layoutCache.get(second?'Second':b1Layout);
+  if(!wall)return false;
+  for(const c of wall.cabinetry.values()){
     if(!c.clearance)continue;
     const mesh=c.pieces[0];
     if(!mesh.visible)continue;
     const angle=mesh.rotation.y,cs=Math.cos(angle),sn=Math.sin(angle);
-    const along=x*.001-(mesh.position.z+12.1958),out=y*.001-(mesh.position.x-.6596);
+    const along=second?x*.001-(mesh.position.z+12.1958):-y*.001-mesh.position.z;
+    const out=second?y*.001-(mesh.position.x-.6596):x*.001-mesh.position.x;
     const normal=out*cs-along*sn,span=out*sn+along*cs;
     const b=c.clearance;
     const u=Math.max(0,b.min.x-normal,normal-b.max.x),w=Math.max(0,b.min.z-span,span-b.max.z);
@@ -6197,7 +6199,7 @@ function nearSecondStorage(x,y){
   return false;
 }
 function allowed(x,y) {
-  if(interiorsVisible&&(nearDeskSeat(x,y)||nearSecondStorage(x,y)))return false;
+  if(interiorsVisible&&(nearDeskSeat(x,y)||nearBedroomStorage(x,y)))return false;
   if(interiorsVisible&&(inside([180,1704,2466,2313.6],x,y,155)||inside([2466,1704,3837.6,2389.8],x,y,155)))return false;
   if(interiorsVisible&&bedRect&&inside(bedRect,x,y,155))return false;
   if(interiorsVisible&&bedRect2&&inside(bedRect2,x,y,155))return false;
@@ -6794,7 +6796,7 @@ let cabinetry=new Map();
 const cabCenter=v(2.675,1.4478,-10.187);
 const cabMotion={wardrobe:0,loft:0,drawer:0};
 let autoTilt=0,autoYaw=0;
-let frontsHidden=false, desiredOpen=0;
+let frontsHidden=false;
 // Independent furniture layer. The Wardrobe inspector stays isolated, and
 // layers and contact shading switch together in all apartment views.
 const bedOn={value:0};
@@ -8529,7 +8531,18 @@ function holdWall(layout,fit){
     if(piece.kind==='drawer'){drawers.add(piece.bay);rows.push(piece);}
   }
   rows.sort((a,b)=>(layout==='Second'?-1:1)*(a.bay-b.bay)||b.pivot.y-a.pivot.y||b.pivot.z-a.pivot.z);
-  layoutCache.set(layout,{fit,doors,drawers,rows,wall:layer('b1'),cap:layer('b1Cut'),cabinetry});
+  const room=layout==='Second'?'B2':'B1';
+  const fronts={wardrobe:[],loft:[]};
+  for(const piece of cabinetry.values()){
+    if(piece.kind!=='drawer'&&!fronts[piece.kind])continue;
+    piece.room=room;
+    if(piece.kind==='drawer')continue;
+    piece.manual=piece.amount=0;
+    const group=fronts[piece.kind];
+    piece.job=piece.kind==='wardrobe'?'cabDoors:'+piece.bay:'cabLoft:'+group.length;
+    group.push(piece);
+  }
+  layoutCache.set(layout,{room,fronts,fit,doors,drawers,rows,wall:layer('b1'),cap:layer('b1Cut'),cabinetry});
 }
 function activeWall(){return layoutCache.get(layoutName);}
 // Each room remembers its own motion, selected drawers and front visibility.
@@ -8704,15 +8717,15 @@ const secondRoom=()=>layoutName==='Second';
 const selectedRoom=()=>secondRoom()?'B2':'B1';
 const hasDoor=bay=>activeWall().doors.has(bay)&&(!secondRoom()||bay<3);
 function rememberRoom(){
-  for(const key of travelJobs.keys())if(/^(cabDoors|drawer:)/.test(key))travelJobs.delete(key);
+  for(const key of travelJobs.keys())if(/^(cabDoors|cabLoft|drawer):/.test(key))travelJobs.delete(key);
   const box=roomMemory[selectedRoom()];
   box.keep=new Map(drawerRows.map(row=>[row.key,row.wanted]));
-  box.fronts=frontsHidden;box.open=desiredOpen;box.loft=cabMotion.loft;
+  box.fronts=frontsHidden;
   for(const row of drawerRows){
     row.amount=Number(row.wanted);
     for(const m of row.pieces)m.position.x=row.pivot.x+row.travel*row.amount;
   }
-  for(const bay of activeWall().doors)setBay(bay,hasDoor(bay)&&drawerRows.some(r=>r.bay===bay&&r.wanted)?1:desiredOpen);
+  settleFronts();
 }
 function frontControls(){
   const btn=$('insideB1');
@@ -8735,7 +8748,7 @@ function chooseBedroom(id,visit=false){
   const next=id==='B2'?'Second':b1Layout;
   if(next!==layoutName)setLayout(next);
   if(visit&&walking()){
-    jump(id);
+    jump(id,false,true);
     if(narrow())panel(false);
   }
 }
@@ -8754,7 +8767,7 @@ function setLayout(name){
   }
   layoutName=name;cabinetry=now.cabinetry;drawerRows=now.rows;
   const memo=roomMemory[selectedRoom()];
-  frontsHidden=memo.fronts??false;desiredOpen=memo.open??0;
+  frontsHidden=memo.fronts??false;
   document.body.classList.toggle('centredLayout',centred);
   document.body.classList.toggle('secondRoom',second);
   $('roomWall1').setAttribute('aria-pressed',String(!second));
@@ -8770,7 +8783,7 @@ function setLayout(name){
   $('loftRange').setAttribute('aria-label',second?'Lofts and desk cupboards':'Lofts');
   $('loftRange').title=$('loftTitle').title=loftInfo;
   for(const id of ['visitB1','inRoom']){
-    $(id).title='View in '+title;$(id).setAttribute('aria-label','View in '+title);
+    $(id).title='Face the wardrobes in '+title;$(id).setAttribute('aria-label','Face the wardrobes in '+title);
   }
   $('drawGroups1').hidden=second;$('drawGroups2').hidden=!second;
   const list=$(second?'drawGroups2':'drawGroups1');
@@ -8790,10 +8803,7 @@ function setLayout(name){
     for(const part of row.pieces)part.position.x=row.pivot.x+row.travel*row.amount;
   });
   cabMotion.drawer=Math.max(...drawerRows.map(r=>r.amount));
-  for(const key of Object.keys(wardPosition))delete wardPosition[key];
-  setCabinet('wardrobe',desiredOpen);
-  for(const bay of now.doors)if(hasDoor(bay)&&drawerRows.some(r=>r.bay===bay&&r.wanted))setBay(bay,1);
-  setCabinet('loft',memo.loft??0);frontControls();
+  settleFronts();showFrontState('loft');frontControls();
   const dims=$('wallDims'),bays=now.fit.bays_in.slice();
   if(second)bays.reverse();
   dims.replaceChildren(...bays.map(()=>document.createElement('span')));
@@ -9026,7 +9036,7 @@ function assembleWall(clip,second=false){
       body.name=member.id+' / '+mat.name;body.userData.clip=clip;
       mount(body);layer('b1').add(body);
       if(second&&/Silvered glass/i.test(mat.name))enableSecondMirror(body);
-      if(second&&(member.kind==='drawer'||member.kind==='wardrobe'||member.hutch)){
+      if(member.kind==='drawer'||member.kind==='wardrobe'||member.hutch){
         body.geometry.computeBoundingBox();
         if(!member.clearance)member.clearance=new T.Box3();
         member.clearance.union(body.geometry.boundingBox);
@@ -9154,30 +9164,74 @@ function wallDimensions(){
 }
 // Pair drawer meshes with the menu in elevation order, independent of export order.
 let drawerRows=[];
-const wardPosition={};
 function refreshCabinet(){
-  if(interiorsVisible&&walking()&&secondRoom())restoreClearance();
+  if(interiorsVisible&&walking())restoreClearance();
   pending();renderer.shadowMap.needsUpdate=true;
 }
-function setBay(bay,value){
-  wardPosition[bay]=value;
-  for(const c of cabinetry.values())if(c.kind==='wardrobe'&&c.bay===bay)
-    for(const part of c.pieces)part.rotation.y=c.angle*value;
-  refreshCabinet();
+// Manual angles stay separate from the temporary clearance required by a drawer.
+// Store each angle on the same member as the door panel, its handle and its cap.
+function turnLeaf(leaf,amount){
+  leaf.amount=amount;
+  for(const part of leaf.pieces)part.rotation.y=leaf.angle*amount;
+}
+function showFrontState(kind){
+  const group=activeWall().fronts[kind],range=$(kind+'Range');
+  const uniform=group.every(f=>f.manual===group[0].manual);
+  const amount=uniform?group[0].manual:group.reduce((sum,f)=>sum+f.manual,0)/group.length;
+  const auto=kind==='wardrobe'&&!frontsHidden&&group.some(f=>f.manual<1&&hasDoor(f.bay)&&
+    drawerRows.some(r=>r.bay===f.bay&&r.wanted));
+  cabMotion[kind]=amount;
+  const pc=Math.round(amount*100),open=group.filter(f=>f.manual>0).length;
+  range.value=pc;
+  $(kind+'Pct').textContent=auto?'Auto':uniform?pc+'%':open+'/'+group.length;
+  range.setAttribute('aria-valuetext',auto?'Doors open for drawers':uniform?pc+'% open':
+    open+' of '+group.length+' doors open or partly open. Move slider to adjust all.');
+}
+function settleFronts(){
+  for(const leaf of activeWall().fronts.wardrobe){
+    const clear=hasDoor(leaf.bay)&&drawerRows.some(r=>r.bay===leaf.bay&&r.wanted);
+    turnLeaf(leaf,clear?1:leaf.manual);
+  }
+  for(const leaf of activeWall().fronts.loft)turnLeaf(leaf,leaf.manual);
 }
 function setCabinet(kind,value){
-  value=clamp(value,0,1);
-  cabMotion[kind]=value;
-  if(kind==='wardrobe'){
-    for(const bay of activeWall().doors)setBay(bay,value);
-  }else{
-    for(const c of cabinetry.values())if(c.kind===kind)
-      for(const part of c.pieces)part.rotation.y=c.angle*value;
+  const amount=clamp(value,0,1);
+  // As before, a group adjustment in B1 applies to all three alternatives.
+  for(const wall of layoutCache.values())if(wall.room===selectedRoom()){
+    for(const f of wall.fronts[kind]){
+      f.manual=amount;
+      if(wall===activeWall()){
+        travelJobs.delete(f.job);
+        turnLeaf(f,amount);
+      }
+    }
   }
-  const pc=Math.round(value*100);
-  $(kind+'Range').value=pc;$(kind+'Pct').textContent=pc+'%';
-  $(kind+'Range').setAttribute('aria-valuetext',pc+'% open');
-  refreshCabinet();
+  showFrontState(kind);refreshCabinet();
+}
+function swingFronts(leaves,clear=false,done){
+  const key=leaves[0].job;
+  travelJobs.delete(key);
+  const moves=leaves.map(f=>({f,start:f.amount,end:clear?1:f.manual}));
+  const distance=Math.max(...moves.map(m=>Math.abs(m.end-m.start)));
+  if(!distance){done?.();return;}
+  travel(key,frontsHidden?1:0,1,600*distance,t=>{
+    for(const {f,start,end} of moves)turnLeaf(f,t===1?end:start+(end-start)*t);
+    refreshCabinet();
+    if(t===1)done?.();
+  });
+}
+function toggleFront(leaf){
+  const behind=leaf.kind==='wardrobe'&&hasDoor(leaf.bay);
+  const drawers=behind?drawerRows.filter(r=>r.bay===leaf.bay):[];
+  const autoOpen=drawers.some(r=>r.wanted);
+  leaf.manual=autoOpen||leaf.manual>=.5?0:1;
+  if(autoOpen){
+    for(const row of drawers)row.wanted=false;
+    updateDrawerMenu();
+  }
+  if(behind)syncDrawerBay(leaf.bay);
+  else swingFronts([leaf]);
+  showFrontState(leaf.kind);
 }
 function slideDrawer(row,amount){
   row.amount=amount;
@@ -9210,9 +9264,7 @@ function updateDrawerMenu(){
   $('drawerOptions').title=($('drawerList').hidden?'Show':'Hide')+' drawer controls · '+n+' of '+drawerRows.length+' open';
   $('drawB1').disabled=n===drawerRows.length;
   $('closeDrawers').disabled=n===0;
-  const controlled=drawerRows.some(r=>r.wanted&&hasDoor(r.bay))&&!frontsHidden&&desiredOpen<1;
-  $('wardrobePct').textContent=controlled?'Auto':Math.round(desiredOpen*100)+'%';
-  $('wardrobeRange').setAttribute('aria-valuetext',controlled?'Selected bays open. Move to close wardrobe drawers.':Math.round(desiredOpen*100)+'% open');
+  showFrontState('wardrobe');
 }
 function drawerMenu(expand){
   $('drawerList').hidden=!expand;
@@ -9221,39 +9273,28 @@ function drawerMenu(expand){
   if(mode==='wall')fitWall(false);
 }
 function syncDrawerBay(bay){
-  // A cancelled or reversed command always starts at the current mesh position.
-  // Each bay waits for its own shutters, never for an unrelated drawer.
+  // Only move the shutters covering this particular set of drawers. Untouched
+  // doors return to their own positions when the last drawer slides home.
   const rows=drawerRows.filter(r=>r.bay===bay);
-  const doorKey='cabDoors'+bay;
-  const requiresDoors=hasDoor(bay);
+  const leaves=hasDoor(bay)?activeWall().fronts.wardrobe.filter(f=>f.bay===bay):[];
   const active=rows.some(r=>r.wanted);
-  const swing=(to,finish)=>{
-    const from=wardPosition[bay];
-    travel(doorKey,from,to,Math.max(20,Math.abs(to-from)*600),a=>{
-      setBay(bay,a);
-      if(a===to&&finish)finish();
-    });
-  };
-  const retractDoors=()=>{
-    if(requiresDoors&&!rows.some(r=>r.wanted||r.amount>0))swing(desiredOpen);
-  };
+  if(leaves.length)travelJobs.delete(leaves[0].job);
+  for(const row of rows)travelJobs.delete(row.key);
   const run=()=>{
-    for(const row of rows){
-      const to=row.wanted?1:0;
-      if(to===row.amount)continue;
-      travel(row.key,row.amount,to,Math.max(20,Math.abs(row.amount-to)*440),a=>{
+    const moves=rows.filter(row=>row.amount!==Number(row.wanted));
+    if(!moves.length){
+      if(!active&&leaves.length)swingFronts(leaves);
+      return;
+    }
+    for(const row of moves){
+      const end=Number(row.wanted);
+      travel(row.key,row.amount,end,Math.max(20,Math.abs(end-row.amount)*440),a=>{
         slideDrawer(row,a);
-        if(!a&&!to)retractDoors();
+        if(!a&&!end&&leaves.length&&!rows.some(r=>r.wanted||r.amount))swingFronts(leaves);
       });
     }
   };
-  travelJobs.delete(doorKey);
-  for(const row of rows)travelJobs.delete(row.key);
-  if(requiresDoors&&active&&wardPosition[bay]<1){
-    if(!frontsHidden){swing(1,run);return;}
-    setBay(bay,1);
-  }
-  if(!active&&!rows.some(r=>r.amount>0))retractDoors();
+  if(active&&leaves.length)swingFronts(leaves,true,run);
   else run();
 }
 function toggleDrawer(row){
@@ -9282,33 +9323,42 @@ function bindDrawerPicks(){
   for(const part of stool.pieces)byMesh.set(part,stool);
   for(const seat of Object.values(deskSeats))for(const part of seat.group.children)byMesh.set(part,seat);
   for(const part of mirror.pieces)byMesh.set(part,mirror);
-  for(const layout of layoutCache.values())for(const row of layout.rows)for(const part of row.pieces)byMesh.set(part,row);
-  const enabled=()=>interiorsVisible&&(mode==='wall'||walking());
+  for(const layout of layoutCache.values()){
+    for(const piece of [...layout.rows,...layout.fronts.wardrobe,...layout.fronts.loft])
+      for(const part of piece.pieces)byMesh.set(part,piece);
+  }
+  const enabled=()=>interiorsVisible&&(mode==='wall'||walking()||mode==='iso');
   function pick(x,y){
     if(!enabled())return;
     const r=canvas.getBoundingClientRect(),cam=walking()?pov:ortho;
     cam.updateMatrixWorld();
     picker.setFromCamera({x:2*(x-r.left)/r.width-1,y:1-2*(y-r.top)/r.height},cam);
     const targets=[];
-    for(const name of (walking()?['fixed','doors','fittings','bed','bed2','nightstand','foldTable','kitchen','laundry','foyer','crockery','hall','living','b1','b2','dresser','stool','mirror']:['b1','b2'])){
+    for(const name of (mode!=='wall'?['fixed','ceil','doors','fittings','bed','bed2','nightstand','foldTable','kitchen','laundry','foyer','crockery','hall','living','b1','b2','dresser','stool','mirror']:['b1','b2'])){
       const g=layer(name);if(!g.visible)continue;
       g.updateMatrixWorld(true);
       for(const m of g.children)if(m.visible&&m.isMesh)targets.push(m);
     }
-    if(walking())for(const seat of Object.values(deskSeats))if(seat.parent.visible){
+    if(mode!=='wall')for(const seat of Object.values(deskSeats))if(seat.parent.visible){
       seat.parent.updateMatrixWorld(true);targets.push(...seat.group.children);
     }
-    const first=picker.intersectObjects(targets,false)[0];
+    const first=picker.intersectObjects(targets,false).find(hit=>
+      !hit.object.material.clippingPlanes?.some(plane=>plane.distanceToPoint(hit.point)<0));
     const row=first&&byMesh.get(first.object);
     if(walking()){
       const door=hallPick(picker.ray,first?.distance??Infinity);
       if(door)return door;
       if(row===laundry||row===spout||row?.cabinetItem||row?.hallItem||row?.livingItem)return row;
     }
-    if(row===foldTable||row===nightstand||row===mirror||row===stool||row===dresser||row?.seatRoom)return row;
-    // The thin meeting gap between closed leaves should never admit a click.
-    if(row&&!drawerRows.includes(row))return;
-    if(row&&!frontsHidden&&hasDoor(row.bay)&&wardPosition[row.bay]<.12)return;
+    if(mode!=='iso'&&(row===foldTable||row===nightstand||row===mirror||row===stool||row===dresser||row?.seatRoom))return row;
+    if(!row?.room)return;
+    const wall=layoutCache.get(row.room==='B2'?'Second':b1Layout);
+    if(row.kind==='drawer'){
+      const covers=wall.fronts.wardrobe.filter(f=>f.bay===row.bay&&(row.room==='B1'||row.bay<3));
+      // Ignore a glimpse through a seam. One open leaf suffices to tap a
+      // visible drawer, and the other leaf then clears the pull automatically.
+      if(covers.length&&covers.every(f=>f.pieces[0].visible&&f.amount<.12))return;
+    }
     return row;
   }
   let press=null,hover=0;
@@ -9330,7 +9380,11 @@ function bindDrawerPicks(){
     const p=press;press=null;
     if(!p||e.pointerId!==p.id||p.view!==mode||Math.hypot(e.clientX-p.x,e.clientY-p.y)>5)return;
     const row=pick(e.clientX,e.clientY);
-    if(row===laundry)toggleLid();else if(row===spout)turnSpout();else if(row?.cabinetItem)moveCabinet(row);else if(row?.livingItem)moveLive(row);else if(row?.hallItem)moveHall(row);else if(row===foldTable)toggleFoldTable();else if(row===nightstand)toggleNightstand();else if(row?.seatRoom)toggleDeskSeat(row);else if(row===mirror)toggleMirror();else if(row===stool)toggleStool();else if(row===dresser)toggleDressing();else if(row)toggleDrawer(row);
+    if(row===laundry)toggleLid();else if(row===spout)turnSpout();else if(row?.cabinetItem)moveCabinet(row);else if(row?.livingItem)moveLive(row);else if(row?.hallItem)moveHall(row);else if(row===foldTable)toggleFoldTable();else if(row===nightstand)toggleNightstand();else if(row?.seatRoom)toggleDeskSeat(row);else if(row===mirror)toggleMirror();else if(row===stool)toggleStool();else if(row===dresser)toggleDressing();
+    else if(row?.room){
+      if(row.room!==selectedRoom())chooseBedroom(row.room);
+      if(row.kind==='drawer')toggleDrawer(row);else toggleFront(row);
+    }
   });
 }
 function bindWall(){
@@ -9391,12 +9445,10 @@ function bindWall(){
   $('closeDrawers').onclick=()=>setAllDrawers(false);
   $('loftRange').oninput=e=>setCabinet('loft',e.target.value/100);
   $('wardrobeRange').oninput=e=>{
-    desiredOpen=e.target.value/100;
-    for(const bay of activeWall().doors)travelJobs.delete('cabDoors'+bay);
     for(const row of drawerRows)if(hasDoor(row.bay)){
       travelJobs.delete(row.key);row.wanted=false;slideDrawer(row,0);
     }
-    setCabinet('wardrobe',desiredOpen);updateDrawerMenu();
+    setCabinet('wardrobe',Number(e.target.value)/100);updateDrawerMenu();
   };
   $('insideB1').onclick=()=>{
     frontsHidden=!frontsHidden;
@@ -9688,11 +9740,13 @@ function orient(){
   pov.rotation.order='YXZ';pov.rotation.set(pitch,yaw,0);pending();
 }
 
-let b2Overview=false;
+let b2Overview=false,b1Storage=false;
 function walkLens(id){
   const vertical=60;
   const horizontal=2*Math.atan(.72/pov.aspect)*180/Math.PI;
-  if(id==='B2'&&interiorsVisible&&b2Overview){
+  if(id==='B1'&&interiorsVisible&&b1Storage){
+    pov.fov=Math.min(128,Math.max(76,2*Math.atan(.93/pov.aspect)*180/Math.PI));
+  }else if(id==='B2'&&interiorsVisible&&b2Overview){
     const horizontalFit=2*Math.atan((width<height?.925:1.055)/pov.aspect)*180/Math.PI;
     pov.fov=Math.min(128,Math.max(75,horizontalFit));
   }else pov.fov=id==='B2'&&interiorsVisible?Math.min(width<height?125:110,Math.max(height<680?78:73,2*Math.atan((width<height?.823:.758)/pov.aspect)*180/Math.PI)):id==='B1'&&interiorsVisible?Math.min(110,Math.max(vertical,horizontal)):width<height?76:64;
@@ -9701,18 +9755,19 @@ function walkLens(id){
 function jump(id,entry=false,storage=false){
   leaveCrock();
   living.lens=null;hall.presetDistance=0;
+  b1Storage=id==='B1'&&interiorsVisible&&storage;
   b2Overview=id==='B2'&&interiorsVisible&&!storage;
   if(interiorsVisible)chooseBedroom(id);
   walkLens(id);
   const r=byId[id], rect=r.clear_rect_mm;
   const [u,w,dx,dy]=({
     F:[.5,entry?.12:.32,-.4,5],LD:[.76,.24,-2.4,3.2],K:[.86,.66,-3,-.45],
-    U:[.82,.43,-2,.2],B1:interiorsVisible?[.226,.081,1.79,2.26]:[.24,.22,.94,3],B2:interiorsVisible?(b2Overview?[.945,.948,width<height?-2.31:-2.12,-2.14]:[.5,.94,0,-3]):[.8,.18,-2.32,3.6],T1:[.235,.962,.46,-1.32],
+    U:[.82,.43,-2,.2],B1:b1Storage?[.919,.338,-2.74,.41]:interiorsVisible?[.226,.081,1.79,2.26]:[.24,.22,.94,3],B2:interiorsVisible?(b2Overview?[.945,.948,width<height?-2.31:-2.12,-2.14]:[.5,.94,0,-3]):[.8,.18,-2.32,3.6],T1:[.235,.962,.46,-1.32],
     T2:[.765,.962,-.46,-1.32],D:[.87,.6,-2.8,-1.45],A:[.81,.62,-1.25,-1.3]
   })[id]??[.5,.5,0,1];
   const [x,y]=safePoint(rect[0]+u*(rect[2]-rect[0]),rect[1]+w*(rect[3]-rect[1]),r);
   pov.position.copy(pos(x,y,EYE+r.level_mm*.001));
-  yaw=Math.atan2(-dx,dy);pitch=id==='T1'||id==='T2'?-.39:id==='B2'&&interiorsVisible?(b2Overview?(width<height?-.425:-.343):(width<height?-.04:-.066)):id==='B1'&&interiorsVisible?(width<height?-.35:-.435):-.095;orient();$('rooms').value=id;
+  yaw=Math.atan2(-dx,dy);pitch=b1Storage?-.088:id==='T1'||id==='T2'?-.39:id==='B2'&&interiorsVisible?(b2Overview?(width<height?-.425:-.343):(width<height?-.04:-.066)):id==='B1'&&interiorsVisible?(width<height?-.35:-.435):-.095;orient();$('rooms').value=id;
 }
 // A one-click upward view makes the overhead service panel visible from
 // inside either bathroom. Dragging to look around remains unrestricted.
@@ -9730,7 +9785,9 @@ function step(dt){
   if(!externalKeys.size)return;
   const down=(a,b)=>+(externalKeys.has(a)||externalKeys.has(b));
   leaveCrock();
-  if(living.lens?.shoes!==undefined||living.lens?.kitchen||living.lens?.laundry){living.lens=null;walkLens($('rooms').value);}
+  if(b1Storage||living.lens?.shoes!==undefined||living.lens?.kitchen||living.lens?.laundry){
+    b1Storage=false;living.lens=null;walkLens($('rooms').value);
+  }
   const forward=down('KeyW','ArrowUp')-down('KeyS','ArrowDown');
   const side=down('KeyD','ArrowRight')-down('KeyA','ArrowLeft');
   const d=dt*1.65/Math.max(1,Math.hypot(forward,side));
