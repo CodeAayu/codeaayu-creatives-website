@@ -121,6 +121,42 @@ body.walk .brand .mark{width:29px}body.walk .brand h1{font-size:21px}body.walk .
 #bathLook{position:fixed;top:calc(var(--top) + 59px);left:50%;transform:translateX(-50%);padding:0 13px;z-index:3;font-size:12px;color:var(--green);white-space:nowrap}
 #bathLook[aria-pressed=true] svg{transform:rotate(180deg)}
 @media(max-width:760px){body:has(#layers[aria-expanded=true]) #bathLook{display:none}}
+
+/* Walk shortcuts use the same panel positions as the Layers sliders. */
+#openings{position:fixed;z-index:2;left:50%;transform:translateX(-50%);bottom:var(--top);padding:5px;align-items:center;gap:4px}
+#openings button{gap:7px;font-size:13px;font-weight:560;color:var(--green);min-height:42px;white-space:nowrap}
+#openings button:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+#openings .toggle{width:134px}
+#openings .toggle[data-open=true],#openings .arrow[aria-pressed=true]{background:#e4efe8}
+#openings .arrow{width:38px}
+#openings .arrow svg{width:17px}
+#openings .divider{height:25px;width:1px;background:#24483a25}
+#openings .toggle:hover,#openings .arrow:hover{background:#d9e8df}
+body.walk #legend{bottom:calc(var(--top) + 66px);min-height:32px;font-size:11.5px;pointer-events:none}
+@media(max-width:1020px){
+  #openings{bottom:calc(var(--top) + 96px)}
+  body.walk #legend{display:none}
+}
+@media(max-width:1020px),(max-height:610px){
+  body.walk:has(#layers[aria-expanded=true]) #openings{display:none!important}
+}
+@media(max-width:585px),(max-height:530px) and (max-width:1020px){
+  #openings{width:min(410px,calc(100% - 2 * var(--edge)));gap:2px;padding:4px}
+  #openings .toggle{flex:1;width:auto;flex-direction:column;gap:3px;min-height:48px;font-size:11.5px}
+  #openings .arrow{width:36px;min-height:46px}
+  #openings .divider{height:32px}
+}
+@media(max-width:360px){
+  #openings{gap:1px;padding:3px}
+  #openings .toggle{font-size:10.5px}
+  #openings .arrow{width:31px}
+}
+@media(max-height:530px) and (min-width:770px) and (max-width:1020px){
+  #openings{bottom:var(--top);left:calc(50% + 24px);width:min(380px,calc(100% - 388px))}
+}
+@media(max-height:530px) and (max-width:769px){
+  #openings{bottom:calc(var(--top) + 90px)}
+}
 </style>
 </head>
 <body>
@@ -178,6 +214,28 @@ body.walk .brand .mark{width:29px}body.walk .brand h1{font-size:21px}body.walk .
 </section>
 <div id="scale" class="outside" aria-label="Scale"><span id="distance"></span><span id="ruler"></span></div>
 <div id="legend"></div>
+<div id="openings" class="glass walkOnly" role="group" aria-label="Windows and terrace doors">
+  <button class="arrow" id="walkLeft" title="Slide the right window panes to the left" aria-label="Slide windows left" aria-controls="sashRange">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+  </button>
+  <button class="toggle" id="walkWindows" aria-controls="sashRange">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18H3zM12 3v18M3 15h18M5.5 10h4m5 0h4"/></svg>
+    <span>Open windows</span>
+  </button>
+  <button class="arrow" id="walkRight" title="Slide the left window panes to the right" aria-label="Slide windows right" aria-controls="sashRange">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+  </button>
+  <i class="divider" aria-hidden="true"></i>
+  <button class="toggle" id="walkDeck" aria-controls="deckRange">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h20v18H2zM7 3v18M17 3v18M4 12h6m-4-2-2 2 2 2m14-2h-6m4-2 2 2-2 2"/></svg>
+    <span>Open deck</span>
+  </button>
+  <i class="divider" aria-hidden="true"></i>
+  <button class="toggle" id="walkBalcony">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18M5 21V3h14v18M5 3l8 3v15m-3-7h.4M16 10h3"/></svg>
+    <span>Close balcony</span>
+  </button>
+</div>
 <div class="zoom glass outside">
 <button id="minus" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
 <button id="plus" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
@@ -5688,7 +5746,54 @@ function mountLeaf(leaf,mesh){
   mesh.userData.hinge=leaf.planId;
   leaf.pieces.push(mesh);
 }
-let swing=1, motion=null;
+let swing=1, motion=null, balcony=1;
+const travelJobs=new Map();
+function setBalcony(value){
+  balcony=value;
+  const h=hinges.get('A');
+  if(h)for(const piece of h.pieces)piece.rotation.y=(value-1)*h.arc;
+  renderer.shadowMap.needsUpdate=true;pending();
+}
+function walkActions(){
+  const windows=travelJobs.get('windows')?.to??Number($('sashRange').value);
+  const deck=travelJobs.get('deck')?.to??Number($('deckRange').value);
+  const leaf=travelJobs.get('balcony')?.to??(motion&&!motion.skipBalcony?motion.to:balcony);
+  function label(id,open,what,detail,disabled){
+    const button=$(id),name=(open?'Close ':'Open ')+what;
+    button.disabled=disabled;
+    button.dataset.open=String(open);
+    button.querySelector('span').textContent=name;
+    button.title=disabled?'Show doors in Layers first':name+' · '+detail;
+  }
+  label('walkWindows',windows!==0,'windows','All four sliding windows',!sashes.size);
+  label('walkDeck',deck!==0,'deck','Living room centre panels',!state().doors||!deckLeaves.size);
+  label('walkBalcony',leaf>=.5,'balcony','Bedroom 1 balcony door',!state().doors||!hinges.has('A'));
+  $('walkLeft').setAttribute('aria-pressed',windows<0);
+  $('walkRight').setAttribute('aria-pressed',windows>0);
+}
+function travel(key,from,to,duration,apply){
+  travelJobs.delete(key);
+  if(from===to||matchMedia('(prefers-reduced-motion: reduce)').matches)apply(to);
+  else travelJobs.set(key,{from,to,start:performance.now(),duration,apply});
+  walkActions();
+}
+function travelFrame(time){
+  for(const [key,job] of travelJobs){
+    const {from,to,start,duration,apply}=job;
+    const t=clamp((time-start)/duration,0,1);
+    if(t===1)travelJobs.delete(key);
+    apply(t===1?to:from+(to-from)*t*t*(3-2*t));
+    if(t===1)walkActions();
+  }
+}
+function bindWalkDoors(){
+  $('walkBalcony').onclick=()=>{
+    const target=travelJobs.get('balcony')?.to??(motion&&!motion.skipBalcony?motion.to:balcony);
+    if(motion)motion.skipBalcony=true;
+    travel('balcony',balcony,target>=.5?0:1,550,setBalcony);
+  };
+  walkActions();
+}
 function doorAction(){
   const button=$('swingDoors'),close=(motion?.to??swing)>=.5;
   const name=close?'Close doors':'Open doors';
@@ -5696,10 +5801,13 @@ function doorAction(){
   button.setAttribute('aria-label',name);
   button.title=button.disabled?'Show doors in Layers first':name+' · all hinged doors';
   button.dataset.action=close?'close':'open';
+  walkActions();
 }
-function swingTo(fraction){
+function swingTo(fraction,balconyFraction=fraction){
   swing=clamp(fraction,0,1);
+  if(!motion?.skipBalcony)setBalcony(balconyFraction);
   for(const h of hinges.values()){
+    if(h.planId==='A')continue;
     for(const piece of h.pieces)piece.rotation.y=(swing-1)*h.arc;
   }
   const percentage=Math.round(swing*100);
@@ -5713,21 +5821,23 @@ function swingFrame(time){
   if(!motion)return;
   const {from,to,start,duration}=motion;
   const t=clamp((time-start)/duration,0,1);
-  swingTo(t===1?to:from+(to-from)*t*t*(3-2*t));
+  const k=t*t*(3-2*t);
+  swingTo(t===1?to:from+(to-from)*k,t===1?to:motion.balconyFrom+(to-motion.balconyFrom)*k);
   if(t===1){motion=null;doorAction();}
 }
 function bindSwing(){
   const input=$('swingRange');
   $('swingDoors').onclick=()=>{
     const to=(motion?.to??swing)>=.5?0:1;
-    const duration=Math.abs(to-swing)*630;
+    travelJobs.delete('balcony');
+    const duration=Math.max(Math.abs(to-swing),Math.abs(to-balcony))*630;
     if(duration<12||matchMedia('(prefers-reduced-motion: reduce)').matches){
       motion=null;swingTo(to);
-    }else motion={from:swing,to,start:performance.now(),duration};
+    }else motion={from:swing,balconyFrom:balcony,to,start:performance.now(),duration};
     doorAction();
   };
   input.onpointerdown=()=>{motion=null;doorAction();};
-  input.oninput=()=>{motion=null;swingTo(Number(input.value)/100);doorAction();};
+  input.oninput=()=>{travelJobs.delete('balcony');motion=null;swingTo(Number(input.value)/100);doorAction();};
   swingTo(swing);doorAction();
 }
 // Use left/right as seen standing inside each room facing its window.
@@ -5762,7 +5872,9 @@ function slidingMember(mesh){
 function bindWindows(){
   const input=$('sashRange'), label=$('sashAmount');
   $('sashControl').hidden=!sashes.size;
-  const move=value=>{
+  const move=(value,manual=true)=>{
+    if(manual)travelJobs.delete('windows');
+    value=Math.round(value);
     const side=Math.sign(value), pct=Math.abs(value);
     input.value=value;
     // Highlight only the travelled portion of the track, from the mid point.
@@ -5779,10 +5891,18 @@ function bindWindows(){
       const fraction=s.direction===side?pct/100:0;
       for(const mesh of s.pieces)mesh.position.copy(s.delta).multiplyScalar(fraction);
     }
+    if(manual)walkActions();
     renderer.shadowMap.needsUpdate=true;pending();
   };
+  function slideTo(side){
+    const from=Number(input.value);
+    travel('windows',from,side,Math.abs(side-from)>100?850:510,value=>move(value,false));
+  }
+  $('walkLeft').onclick=()=>slideTo(-100);
+  $('walkRight').onclick=()=>slideTo(100);
+  $('walkWindows').onclick=()=>slideTo((travelJobs.get('windows')?.to??Number(input.value))===0?100:0);
   let dragging=false;
-  input.onpointerdown=()=>{dragging=true;};
+  input.onpointerdown=()=>{travelJobs.delete('windows');dragging=true;walkActions();};
   input.onpointerup=input.onpointercancel=input.onblur=()=>{dragging=false;};
   input.onkeydown=e=>{
     dragging=false;
@@ -5800,14 +5920,21 @@ function bindWindows(){
 function bindRange(key,group){
   const input=$(key+'Range'),amount=$(key+'Amount');
   $(key+'Control').hidden=!group.size;
-  input.oninput=()=>{
-    const percent=Number(input.value);
+  const move=value=>{
+    const percent=Math.round(value);
+    input.value=percent;
     amount.textContent=percent+'%';
     input.setAttribute('aria-valuetext',percent+'% open');
     for(const s of group.values()){
       for(const mesh of s.pieces)mesh.position.copy(s.delta).multiplyScalar(percent/100);
     }
     renderer.shadowMap.needsUpdate=true;pending();
+  };
+  input.onpointerdown=()=>{travelJobs.delete(key);walkActions();};
+  input.oninput=()=>{travelJobs.delete(key);move(Number(input.value));walkActions();};
+  $('walkDeck').onclick=()=>{
+    const from=Number(input.value),to=(travelJobs.get(key)?.to??from)>0?0:100;
+    travel(key,from,to,640,move);
   };
   input.oninput();
 }
@@ -6100,7 +6227,7 @@ function bind(){
     fittingsVisible=!fittingsVisible;
     restoreClearance();sync();
   };
-  bindSwing();bindWindows();bindRange('deck',deckLeaves);
+  bindSwing();bindWindows();bindRange('deck',deckLeaves);bindWalkDoors();
   $('layers').onclick=()=>{panel($('panel').hidden);};
   $('reset').onclick=()=>fit();$('plus').onclick=()=>zoom(1.25);$('minus').onclick=()=>zoom(.8);
   for(const r of spec.rooms)$('rooms').add(new Option(r.name,r.id));
@@ -6148,7 +6275,7 @@ async function decode(){
 }
 let last=0;
 function frame(time){
-  swingFrame(time);
+  swingFrame(time);travelFrame(time);
   if(walking())step(Math.min(.07,(time-last)*.001));
   last=time;
   if(dirty){
