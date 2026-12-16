@@ -68,7 +68,10 @@ hr{border:0;border-top:var(--hair);margin:7px 9px}
 #walkSelect select{font-weight:550;height:100%;width:100%;padding:0 42px;color:var(--green)}
 #walkSelect svg{position:absolute;left:15px;pointer-events:none}
 #walkSelect svg:last-child{left:auto;right:14px;width:15px}
-#pad{display:grid!important;right:var(--edge);bottom:var(--top);padding:4px;grid-template-columns:repeat(3,36px);gap:2px}
+#pad{display:grid!important;right:var(--edge);bottom:var(--top);padding:4px;grid-template-columns:repeat(3,36px) 36px;gap:2px}
+#pad .lift{grid-column:4;border-left:var(--hair);border-radius:0 10px 10px 0}
+#pad [data-key=KeyE]{grid-row:1}#pad [data-key=KeyQ]{grid-row:2}
+#eyeLevel{grid-column:3;grid-row:1;align-self:center;justify-self:center;font-size:11px;font-weight:600;color:var(--green);white-space:nowrap;font-variant-numeric:tabular-nums}
 body:not(.walk) #pad{display:none!important}
 #pad button{touch-action:none}
 #pad [data-key=KeyW]{grid-column:2}
@@ -986,6 +989,9 @@ body.walk.furnished:not(.hasMeasure):has(#rooms option[value="B2"]:checked):has(
 <button data-key="KeyA" aria-label="Move left"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
 <button data-key="KeyS" aria-label="Move back"><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg></button>
 <button data-key="KeyD" aria-label="Move right"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+<button data-key="KeyE" class="lift" aria-label="Raise eye height" title="Raise eye height (E)"><svg viewBox="0 0 24 24"><path d="M12 20V7m-5 5 5-5 5 5M6 3.5h12"/></svg></button>
+<button data-key="KeyQ" class="lift" aria-label="Lower eye height" title="Lower eye height (Q)"><svg viewBox="0 0 24 24"><path d="M12 4v13m-5-5 5 5 5-5M6 20.5h12"/></svg></button>
+<span id="eyeLevel" role="status" title="Eye height" hidden></span>
 </div>
 <div role="status" id="status" class="glass">Opening the model…</div>
 <!--
@@ -6244,6 +6250,8 @@ const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const canvas=$('viewport'), scene=new T.Scene();
 const ortho=new T.OrthographicCamera(-1,1,1,-1,.02,110);
 const pov=new T.PerspectiveCamera(64,1,.026,75);
+const naturalFov=()=>innerWidth<innerHeight?78:55;
+{const project=pov.updateProjectionMatrix.bind(pov);pov.updateProjectionMatrix=()=>{pov.fov=Math.min(pov.fov,naturalFov());project();};}
 const groups={}, layer=k=>groups[k]??(groups[k]=new T.Group());
 const modes={
   wall:{ceiling:false,doors:true,cut:false,names:false,dims:false},
@@ -6330,6 +6338,13 @@ function allowed(x,y) {
   return [[180,0],[-180,0],[0,180],[0,-180]].every(([a,b])=>
     floorRects.some(r=>inside(r,x+a,y+b))&&!spec.slab_voids_mm.some(r=>inside(r,x+a,y+b)));
 }
+// Walking passes through furniture and fittings. Only walls and the edge of
+// the floor stop the camera. Presets still use allowed() to start clear.
+function walkable(x,y){
+  if(barriers.some(r=>inside(r,x,y,155)))return false;
+  return [[180,0],[-180,0],[0,180],[0,-180]].every(([a,b])=>
+    floorRects.some(r=>inside(r,x+a,y+b))&&!spec.slab_voids_mm.some(r=>inside(r,x+a,y+b)));
+}
 function roomAt(x,y){
   return spec.rooms.find(r=>[r.clear_rect_mm,...r.extra_rects_mm].some(b=>inside(b,x,y))&&
       !r.subtract_rects_mm.some(b=>inside(b,x,y)));
@@ -6352,7 +6367,7 @@ function safePoint(x,y,room){
 }
 function restoreClearance(){
   const p=pov.position,x=p.x*1000,y=-p.z*1000;
-  if(!walking()||allowed(x,y))return;
+  if(!walking()||walkable(x,y))return;
   const [u,w]=safePoint(x,y,roomAt(x,y)),room=roomAt(u,w);
   p.copy(pos(u,w,EYE+(room?.level_mm??0)*.001));
   if(room)$('rooms').value=room.id;
@@ -10426,9 +10441,9 @@ function fit(reset=true){
   ortho.updateProjectionMatrix();controls.update();pending();
 }
 function legend(){
-  const words=walking()?['WASD or arrows|to move','Drag|to look','Esc|to exit']:
+  const words=walking()?['WASD or arrows|to move','Q / E|height','Drag|to look','Esc|to exit']:
     mode==='plan'?['Drag|to pan','Scroll|to zoom']:['Drag|to orbit','Shift + drag|to pan','Scroll|to zoom'];
-  const touch=walking()?['Arrows|to move','Drag|to look']:mode==='plan'?['Drag|to pan','Pinch|to zoom']:['Drag|to orbit','Two fingers|to pan','Pinch|to zoom'];
+  const touch=walking()?['Arrows|to move','⇡ ⇣|height','Drag|to look']:mode==='plan'?['Drag|to pan','Pinch|to zoom']:['Drag|to orbit','Two fingers|to pan','Pinch|to zoom'];
   const make=(arr,cls)=>arr.map(item=>{
     const [bold,rest]=item.split('|');return '<span class="'+cls+'"><b>'+bold+'</b>'+rest+'</span>';
   }).join('<i class="'+cls+'"></i>');
@@ -10465,6 +10480,18 @@ function zoom(k){
 // First-person camera. Eye level follows the local finished floor. The
 // thresholds are traversable even with a door or slider displayed.
 const externalKeys=new Set();
+// Eye height offset from the standard EYE, in metres. Reset by room presets.
+var walkLift=0;
+const EYE_MIN=.305;
+const eyeMax=room=>(room?.clear_height_mm??2895.6)*.001-.125;
+function showEye(room){
+  const eye=EYE+walkLift,label=$('eyeLevel');
+  const shown=Math.abs(walkLift)>.012;
+  if(label.hidden===shown)label.hidden=!shown;
+  if(!shown)return;
+  const inches=Math.round(eye/.0254),text=Math.floor(inches/12)+'′'+(inches%12)+'″';
+  if(label.textContent!==text)label.textContent=text;
+}
 let yaw=0,pitch=0,drag=null;
 function orient(){
   pitch=clamp(pitch,-1.4,1.4);
@@ -10484,7 +10511,7 @@ function walkLens(id){
   pov.updateProjectionMatrix();
 }
 function jump(id,entry=false,storage=false){
-  focus2='';
+  focus2='';walkLift=0;showEye();
   resetMeasure();
   leaveCrock();
   living.lens=null;hall.presetDistance=0;
@@ -10524,16 +10551,22 @@ function step(dt){
   }
   const forward=down('KeyW','ArrowUp')-down('KeyS','ArrowDown');
   const side=down('KeyD','ArrowRight')-down('KeyA','ArrowLeft');
+  const rise=down('KeyE','PageUp')-down('KeyQ','PageDown');
   const d=dt*1.65/Math.max(1,Math.hypot(forward,side));
   const dx=d*(side*Math.cos(yaw)-forward*Math.sin(yaw)),dz=d*(-side*Math.sin(yaw)-forward*Math.cos(yaw));
   const p=pov.position;
-  if(allowed((p.x+dx)*1000,-p.z*1000))p.x+=dx;
-  if(allowed(p.x*1000,-(p.z+dz)*1000))p.z+=dz;
+  const here=roomAt(p.x*1000,-p.z*1000);
+  // Start from the current camera, so a low preset view rises smoothly.
+  if(rise&&here)walkLift=clamp(p.y-here.level_mm*.001+rise*dt*.9,EYE_MIN,eyeMax(here))-EYE;
+  if(walkable((p.x+dx)*1000,-p.z*1000))p.x+=dx;
+  if(walkable(p.x*1000,-(p.z+dz)*1000))p.z+=dz;
   const room=roomAt(p.x*1000,-p.z*1000);
   if(room){
     if(interiorsVisible&&room.id!==$('rooms').value)chooseBedroom(room.id);
-    p.y=EYE+room.level_mm*.001;$('rooms').value=room.id;
+    walkLift=clamp(EYE+walkLift,EYE_MIN,eyeMax(room))-EYE;
+    p.y=EYE+walkLift+room.level_mm*.001;$('rooms').value=room.id;
   }
+  showEye();
   pending();
 }
 function bind(){
@@ -10603,7 +10636,7 @@ function bind(){
     if(k==='Escape'){if(walking()||mode==='wall')setMode('iso');else panel(false);}
     else if(preset)setMode(preset);
     else if(k==='Digit0')fit();
-    else if(walking()&&['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowRight','ArrowDown'].includes(k)){
+    else if(walking()&&['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowRight','ArrowDown','KeyQ','KeyE','PageUp','PageDown'].includes(k)){
       e.preventDefault();externalKeys.add(k);
     }else if(!walking()&&(k==='Equal'||k==='Minus'))zoom(k==='Equal'?1.25:.8);
   });
